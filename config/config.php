@@ -49,6 +49,12 @@ final class Config
             ],
             'poll_interval_us' => max(2000, (int)$get('NW_POLL_INTERVAL_US', '5000')),
             'request_deadline_ms' => max(2000, (int)$get('NW_REQUEST_DEADLINE_MS', '7500')),
+            'compiler' => [
+                'mode' => strtolower($get('NW_COMPILER_MODE', 'hybrid')), // 'hybrid' | 'deterministic'
+                'gemini_api_key' => $get('NW_GEMINI_API_KEY', ''),
+                'gemini_model' => $get('NW_GEMINI_MODEL', 'gemini-2.5-flash'),
+                'gemini_timeout_ms' => max(1000, min(5000, (int)$get('NW_GEMINI_TIMEOUT_MS', '3500'))),
+            ],
         ];
 
         return self::$cached;

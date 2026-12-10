@@ -4,6 +4,7 @@ declare(strict_types=1);
 $baseUrl = $argv[1] ?? 'http://127.0.0.1/byteCity';
 $tests = [
     'unit_compiler_test.php' => false,
+    'unit_hybrid_compiler_test.php' => false,
     'verify_night0.php' => true,
     'unit_validation_test.php' => true,
     'e2e_mechanics_test.php' => true,

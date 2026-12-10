@@ -3,15 +3,23 @@ declare(strict_types=1);
 
 namespace NightWatch\Compiler;
 
-use NightWatch\Database\Connection;
+use NightWatch\Config;
 use PDO;
 use stdClass;
 
 /**
- * Compiles an entire English ruleset from SESSION_START or RULES_UPDATE into deterministic AST rules.
+ * Hybrid pure-PHP rule compiler:
+ * 1. Deterministic structural + 86-keyword semantic compiler (< 2ms).
+ * 2. Optional Gemini API fallback (pure PHP curl + MySQL cache) when deterministic compilation
+ *    fails or resolves an unfamiliar phrasing to __undefined__.
  */
 final class RuleCompiler
 {
+    public function __construct(
+        private readonly ?GeminiFallback $geminiFallback = null
+    ) {
+    }
+
     /**
      * Compile every rule in the ruleset (all-or-nothing), caching individual rules by text SHA-256.
      *
@@ -27,11 +35,10 @@ final class RuleCompiler
         $compiledRules = [];
 
         foreach ($ruleset->rules as $ruleObj) {
-            $compiled = $this->compileSingleRule($ruleObj, $pdo);
-            $compiledRules[] = $compiled;
+            $compiledRules[] = $this->compileSingleRule($ruleObj, $pdo);
         }
 
-        // Sort enabled/all rules cleanly by priority ASC, then id ascending UTF-8 code-point order
+        // Sort rules by priority ASC, then id ascending UTF-8 code-point order
         usort($compiledRules, static function (array $a, array $b): int {
             $cmp = $a['priority'] <=> $b['priority'];
             return $cmp !== 0 ? $cmp : strcmp($a['id'], $b['id']);
@@ -56,14 +63,18 @@ final class RuleCompiler
     public function compileSingleRule(stdClass $ruleObj, ?PDO $pdo = null): array
     {
         $text = (string)$ruleObj->text;
+        $cfg = Config::load()['compiler'];
+        $hybridActive = ($cfg['mode'] === 'hybrid' && ($cfg['gemini_api_key'] !== '' || $this->geminiFallback !== null));
+
         $rev = (int)max(
             @filemtime(__FILE__) ?: 0,
             @filemtime(__DIR__ . '/RuleTokenizer.php') ?: 0,
             @filemtime(__DIR__ . '/ConditionParser.php') ?: 0,
             @filemtime(__DIR__ . '/LeafMapper.php') ?: 0,
-            @filemtime(__DIR__ . '/KeywordCatalog.php') ?: 0
+            @filemtime(__DIR__ . '/KeywordCatalog.php') ?: 0,
+            @filemtime(__DIR__ . '/GeminiFallback.php') ?: 0
         );
-        $hash = hash('sha256', $rev . "\0" . $text);
+        $hash = hash('sha256', $rev . ':' . ($hybridActive ? 'H' : 'D') . "\0" . $text);
 
         if ($pdo !== null) {
             $stmt = $pdo->prepare('SELECT compiled_json FROM compiled_rule_cache WHERE text_hash = ?');
@@ -80,15 +91,7 @@ final class RuleCompiler
             }
         }
 
-        $split = RuleTokenizer::splitRule($text);
-        $parser = new ConditionParser();
-        $when = $parser->parse($split['condition_text'], $split['quotes']);
-
-        $compiledCore = [
-            'when' => $when,
-            'then' => $split['then'],
-            'stop' => $split['stop'],
-        ];
+        $compiledCore = $this->compileCore($text, $hybridActive);
 
         if ($pdo !== null) {
             $ins = $pdo->prepare('INSERT IGNORE INTO compiled_rule_cache (text_hash, compiled_json) VALUES (?, ?)');
@@ -99,9 +102,76 @@ final class RuleCompiler
             'id' => (string)$ruleObj->id,
             'priority' => (int)$ruleObj->priority,
             'enabled' => (bool)$ruleObj->enabled,
-            'when' => $when,
-            'then' => $split['then'],
-            'stop' => $split['stop'],
+            'when' => $compiledCore['when'],
+            'then' => $compiledCore['then'],
+            'stop' => $compiledCore['stop'],
         ];
+    }
+
+    /**
+     * @return array{when: array<string, mixed>, then: array{decision: string, reason: string, freeze: bool}, stop: bool}
+     * @throws CompilationFailedException
+     */
+    private function compileCore(string $text, bool $hybridActive): array
+    {
+        $detCore = null;
+        $detException = null;
+
+        try {
+            $split = RuleTokenizer::splitRule($text);
+            $parser = new ConditionParser();
+            $when = $parser->parse($split['condition_text'], $split['quotes']);
+            $detCore = [
+                'when' => $when,
+                'then' => $split['then'],
+                'stop' => $split['stop'],
+            ];
+            if (!self::containsUndefinedFact($when)) {
+                return $detCore;
+            }
+        } catch (CompilationFailedException $e) {
+            $detException = $e;
+        }
+
+        if ($hybridActive) {
+            $fallback = $this->geminiFallback ?? new GeminiFallback();
+            try {
+                return $fallback->compile($text);
+            } catch (CompilationFailedException $llmErr) {
+                // If deterministic parsed structure cleanly (with __undefined__), preserve it rather than failing 422
+                if ($detCore !== null) {
+                    return $detCore;
+                }
+                throw $detException ?? $llmErr;
+            }
+        }
+
+        if ($detCore !== null) {
+            return $detCore;
+        }
+        throw $detException ?? new CompilationFailedException('Unable to compile rule');
+    }
+
+    /**
+     * @param array<string, mixed> $node
+     */
+    public static function containsUndefinedFact(array $node): bool
+    {
+        if (isset($node['fact'])) {
+            return $node['fact'] === '__undefined__';
+        }
+        foreach (['all', 'any'] as $group) {
+            if (isset($node[$group]) && is_array($node[$group])) {
+                foreach ($node[$group] as $child) {
+                    if (is_array($child) && self::containsUndefinedFact($child)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (isset($node['not']) && is_array($node['not'])) {
+            return self::containsUndefinedFact($node['not']);
+        }
+        return false;
     }
 }

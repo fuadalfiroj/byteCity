@@ -11,11 +11,11 @@ Pure **PHP 8.2+** and **MySQL / MariaDB** implementation of **Mission 01: Night 
 - `sql/schema.sql` & `bin/migrate.php` — InnoDB schema (`utf8mb4_bin` case-sensitive collation, 64-bit `BIGINT` amounts/balances/timestamps).
 - `src/Validation/EventValidator.php` — Strict JSON object, envelope, schema, type, enum, timestamp (`+06:00`), and account checks (`400` errors without consuming `seq`).
 - `src/Sequencer/SessionSequencer.php` — Per-session out-of-order sequencing, `gap_timeout_ms` gap handling, idempotent duplicate responses, `409 PAYLOAD_MISMATCH`, and `409 STALE_SEQ`.
-- `src/Compiler/` — Pure-PHP deterministic natural-English rule compiler covering all keywords (`event.*`, 8 built-in facts, 49 `f.*` features), §1.7 groupings/negation/operators, NFC Unicode normalization, and graceful missing-fact handling for undefined features.
+- `src/Compiler/` — **Hybrid pure-PHP rule compiler**: deterministic structural + keyword compiler (`< 2 ms`, covering all `event.*`, 8 built-in facts, 49 `f.*` features, §1.7 groupings/negation/operators, NFC Unicode normalization) **plus optional Gemini API fallback** (`GeminiFallback.php`) via native PHP `curl` with strict AST validation and MySQL `compiled_rule_cache`.
 - `src/Engine/` — Feature computation (`FeatureComputer`), rule evaluation (`RuleEvaluator`), 7-step bank decision pipeline (`BankPipeline`), and session lifecycle (`NightProcessor`).
 
 ## Setup
-1. Copy `.env.example` to `.env` and configure MySQL credentials (`NW_DB_HOST`, `NW_DB_PORT`, `NW_DB_NAME`, `NW_DB_USER`, `NW_DB_PASS`).
+1. Copy `.env.example` to `.env` and configure MySQL credentials (`NW_DB_HOST`, `NW_DB_PORT`, `NW_DB_NAME`, `NW_DB_USER`, `NW_DB_PASS`), plus optionally `NW_GEMINI_API_KEY` for hybrid Gemini fallback (`NW_COMPILER_MODE=hybrid`). `.env` is gitignored.
 2. Initialize schema:
    ```bash
    php bin/migrate.php
