@@ -117,6 +117,11 @@ final class FeatureComputer
     private function readEventPath(string $path): mixed
     {
         $parts = explode('.', $path);
+        $topField = $parts[0] ?? '';
+        $type = (string)$this->event->type;
+        if (!EventValidator::isFieldAllowedForType($type, $topField)) {
+            return null;
+        }
         $curr = $this->event;
         foreach ($parts as $part) {
             if (!($curr instanceof stdClass) || !property_exists($curr, $part)) {

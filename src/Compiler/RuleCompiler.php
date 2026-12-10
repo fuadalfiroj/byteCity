@@ -56,7 +56,14 @@ final class RuleCompiler
     public function compileSingleRule(stdClass $ruleObj, ?PDO $pdo = null): array
     {
         $text = (string)$ruleObj->text;
-        $hash = hash('sha256', $text);
+        $rev = (int)max(
+            @filemtime(__FILE__) ?: 0,
+            @filemtime(__DIR__ . '/RuleTokenizer.php') ?: 0,
+            @filemtime(__DIR__ . '/ConditionParser.php') ?: 0,
+            @filemtime(__DIR__ . '/LeafMapper.php') ?: 0,
+            @filemtime(__DIR__ . '/KeywordCatalog.php') ?: 0
+        );
+        $hash = hash('sha256', $rev . "\0" . $text);
 
         if ($pdo !== null) {
             $stmt = $pdo->prepare('SELECT compiled_json FROM compiled_rule_cache WHERE text_hash = ?');

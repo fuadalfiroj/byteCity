@@ -166,29 +166,31 @@ final class NightProcessor
         int $tsSec,
         stdClass $event
     ): void {
-        $customerId = (isset($event->customer) && $event->customer instanceof stdClass) ? (string)$event->customer->id : null;
-        $accountId = property_exists($event, 'account_id') && is_string($event->account_id) ? $event->account_id : null;
-        $cardId = property_exists($event, 'card_id') && is_string($event->card_id) ? $event->card_id : null;
-        $deviceId = property_exists($event, 'device_id') && is_string($event->device_id) ? $event->device_id : null;
-        $newDeviceId = property_exists($event, 'new_device_id') && is_string($event->new_device_id) ? $event->new_device_id : null;
-        $agentId = property_exists($event, 'agent_id') && is_string($event->agent_id) ? $event->agent_id : null;
+        $hasField = static fn(string $f): bool => EventValidator::isFieldAllowedForType($type, $f) && property_exists($event, $f);
+
+        $customerId = ($hasField('customer') && $event->customer instanceof stdClass) ? (string)$event->customer->id : null;
+        $accountId = $hasField('account_id') && is_string($event->account_id) ? $event->account_id : null;
+        $cardId = $hasField('card_id') && is_string($event->card_id) ? $event->card_id : null;
+        $deviceId = $hasField('device_id') && is_string($event->device_id) ? $event->device_id : null;
+        $newDeviceId = $hasField('new_device_id') && is_string($event->new_device_id) ? $event->new_device_id : null;
+        $agentId = $hasField('agent_id') && is_string($event->agent_id) ? $event->agent_id : null;
 
         $cpAccountId = null;
         $cpFirstSeen = null;
-        if (isset($event->counterparty) && $event->counterparty instanceof stdClass) {
+        if ($hasField('counterparty') && $event->counterparty instanceof stdClass) {
             $cpAccountId = is_string($event->counterparty->account_id) ? $event->counterparty->account_id : null;
             $cpFirstSeen = is_string($event->counterparty->first_seen) ? $event->counterparty->first_seen : null;
         }
 
         $benAccountId = null;
-        if (isset($event->beneficiary) && $event->beneficiary instanceof stdClass) {
+        if ($hasField('beneficiary') && $event->beneficiary instanceof stdClass) {
             $benAccountId = is_string($event->beneficiary->account_id) ? $event->beneficiary->account_id : null;
         }
 
-        $amount = (property_exists($event, 'amount') && is_int($event->amount)) ? $event->amount : null;
-        $loginSuccess = (property_exists($event, 'success') && is_bool($event->success)) ? ($event->success ? 1 : 0) : null;
-        $memo = (property_exists($event, 'memo') && is_string($event->memo)) ? $event->memo : null;
-        $resetMethod = (property_exists($event, 'method') && is_string($event->method)) ? $event->method : null;
+        $amount = ($hasField('amount') && is_int($event->amount)) ? $event->amount : null;
+        $loginSuccess = ($hasField('success') && is_bool($event->success)) ? ($event->success ? 1 : 0) : null;
+        $memo = ($hasField('memo') && is_string($event->memo)) ? $event->memo : null;
+        $resetMethod = ($hasField('method') && is_string($event->method)) ? $event->method : null;
 
         $stmt = $pdo->prepare(
             'INSERT INTO event_history ' .

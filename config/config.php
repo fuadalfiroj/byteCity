@@ -47,7 +47,7 @@ final class Config
                 'user' => $get('NW_DB_USER', 'root'),
                 'pass' => $get('NW_DB_PASS', ''),
             ],
-            'poll_interval_us' => max(2000, (int)$get('NW_POLL_INTERVAL_US', '15000')),
+            'poll_interval_us' => max(2000, (int)$get('NW_POLL_INTERVAL_US', '5000')),
             'request_deadline_ms' => max(2000, (int)$get('NW_REQUEST_DEADLINE_MS', '7500')),
         ];
 

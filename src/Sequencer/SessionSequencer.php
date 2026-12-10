@@ -43,9 +43,10 @@ final class SessionSequencer
         }
 
         // Fast existence and account checks outside long transactions
-        $sessionCheck = $pdo->prepare('SELECT session_id FROM sessions WHERE session_id = ?');
+        $sessionCheck = $pdo->prepare('SELECT next_seq, gap_timeout_ms FROM sessions WHERE session_id = ?');
         $sessionCheck->execute([$sessionId]);
-        if ($sessionCheck->fetchColumn() === false) {
+        $fastSess = $sessionCheck->fetch();
+        if (!is_array($fastSess)) {
             throw new ApiErrorException(400, 'UNKNOWN_SESSION');
         }
 
@@ -55,47 +56,49 @@ final class SessionSequencer
         $startMs = TimeUtil::nowMs();
 
         // Step 1: Atomic registration / duplicate / conflict / stale check / immediate execution
-        $reg = $this->registerOrExecute($pdo, $sessionId, $seq, $payloadHash, $event, $meta, $startMs);
+        $reg = $this->withDeadlockRetry(
+            fn(): array => $this->registerOrExecute($pdo, $sessionId, $seq, $payloadHash, $event, $meta, $startMs)
+        );
         if ($reg['done']) {
             return [$reg['status'], $reg['body']];
         }
 
         $gapTimeoutMs = $reg['gap_timeout_ms'];
-        $pollUs = (int)$cfg['poll_interval_us'];
+        $basePollUs = (int)$cfg['poll_interval_us'];
         $deadlineMs = $startMs + (int)$cfg['request_deadline_ms'];
 
-        // Step 2: Lock-free polling loop until our seq is next or an earlier AWAITING slot times out
+        // Combined single-query autocommit read for polling loop
+        $pollStmt = $pdo->prepare(
+            'SELECT s.next_seq, ' .
+            '  nxt.status AS next_status, nxt.first_awaited_at_ms, ' .
+            '  own.status AS own_status, own.http_status AS own_http_status, own.response_json AS own_response_json ' .
+            'FROM sessions s ' .
+            'LEFT JOIN session_inbox nxt ON nxt.session_id = s.session_id AND nxt.seq = s.next_seq ' .
+            'LEFT JOIN session_inbox own ON own.session_id = s.session_id AND own.seq = ? ' .
+            'WHERE s.session_id = ?'
+        );
+
+        // Step 2: Lock-free distance-scaled polling loop until our seq is next or an earlier AWAITING slot times out
         while (true) {
             $nowMs = TimeUtil::nowMs();
             if ($nowMs >= $deadlineMs) {
-                // Last-chance attempt under lock before HTTP 8s budget expires
-                $res = $this->tryAdvanceAndExecute($pdo, $sessionId, $seq, $event, $meta, $nowMs, $gapTimeoutMs);
+                $res = $this->withDeadlockRetry(
+                    fn(): ?array => $this->tryAdvanceAndExecute($pdo, $sessionId, $seq, $event, $meta, $nowMs, $gapTimeoutMs)
+                );
                 if ($res !== null) {
                     return $res;
                 }
                 throw new ApiErrorException(500, 'TIMEOUT');
             }
 
-            // Autocommit non-locking read sees freshest committed next_seq & inbox state
-            $ownStmt = $pdo->prepare(
-                'SELECT status, http_status, response_json FROM session_inbox WHERE session_id = ? AND seq = ?'
-            );
-            $ownStmt->execute([$sessionId, $seq]);
-            $ownRow = $ownStmt->fetch();
-            if (is_array($ownRow) && in_array($ownRow['status'], ['DONE', 'COMPILATION_FAILED'], true)) {
-                return [(int)$ownRow['http_status'], (string)$ownRow['response_json']];
-            }
-
-            $stateStmt = $pdo->prepare(
-                'SELECT s.next_seq, i.status AS next_status, i.first_awaited_at_ms ' .
-                'FROM sessions s LEFT JOIN session_inbox i ' .
-                'ON i.session_id = s.session_id AND i.seq = s.next_seq ' .
-                'WHERE s.session_id = ?'
-            );
-            $stateStmt->execute([$sessionId]);
-            $state = $stateStmt->fetch();
+            $pollStmt->execute([$seq, $sessionId]);
+            $state = $pollStmt->fetch();
             if (!is_array($state)) {
                 throw new ApiErrorException(400, 'UNKNOWN_SESSION');
+            }
+
+            if (in_array($state['own_status'], ['DONE', 'COMPILATION_FAILED'], true)) {
+                return [(int)$state['own_http_status'], (string)$state['own_response_json']];
             }
 
             $nextSeq = (int)$state['next_seq'];
@@ -106,14 +109,17 @@ final class SessionSequencer
                 || ($nextStatus === 'AWAITING' && $firstAwaitedMs !== null && ($nowMs - $firstAwaitedMs) >= $gapTimeoutMs);
 
             if ($canAct) {
-                $res = $this->tryAdvanceAndExecute($pdo, $sessionId, $seq, $event, $meta, $nowMs, $gapTimeoutMs);
+                $res = $this->withDeadlockRetry(
+                    fn(): ?array => $this->tryAdvanceAndExecute($pdo, $sessionId, $seq, $event, $meta, $nowMs, $gapTimeoutMs)
+                );
                 if ($res !== null) {
                     return $res;
                 }
             }
 
-            // Compute smart sleep interval so we wake sharply at gap expiry without busy-spinning
-            $sleepUs = $pollUs;
+            // Distance-scaled backoff reduces lock & query contention in 30-request rush hours
+            $distance = max(1, $seq - $nextSeq);
+            $sleepUs = ($distance <= 2) ? $basePollUs : min(45000, $distance * 4000);
             if ($nextStatus === 'AWAITING' && $firstAwaitedMs !== null) {
                 $remainingMs = ($firstAwaitedMs + $gapTimeoutMs) - TimeUtil::nowMs();
                 if ($remainingMs <= 0) {
@@ -141,7 +147,7 @@ final class SessionSequencer
             $pdo->beginTransaction();
 
             $inboxStmt = $pdo->prepare(
-                'SELECT status, payload_hash, http_status, response_json FROM session_inbox WHERE session_id = ? AND seq = 1 FOR UPDATE'
+                'SELECT status, payload_hash, http_status, response_json FROM session_inbox WHERE session_id = ? AND seq = 1'
             );
             $inboxStmt->execute([$sessionId]);
             $existing = $inboxStmt->fetch();
@@ -419,11 +425,42 @@ final class SessionSequencer
 
     private function markMissingSlotsAwaiting(PDO $pdo, string $sessionId, int $fromSeq, int $toSeq, int $nowMs): void
     {
-        $insAwait = $pdo->prepare(
-            "INSERT IGNORE INTO session_inbox (session_id, seq, status, first_awaited_at_ms) VALUES (?, ?, 'AWAITING', ?)"
-        );
-        for ($m = $fromSeq; $m <= $toSeq; $m++) {
-            $insAwait->execute([$sessionId, $m, $nowMs]);
+        if ($fromSeq > $toSeq) {
+            return;
         }
+        $placeholders = [];
+        $params = [];
+        for ($m = $fromSeq; $m <= $toSeq; $m++) {
+            $placeholders[] = "(?, ?, 'AWAITING', ?)";
+            $params[] = $sessionId;
+            $params[] = $m;
+            $params[] = $nowMs;
+        }
+        $sql = 'INSERT IGNORE INTO session_inbox (session_id, seq, status, first_awaited_at_ms) VALUES ' . implode(', ', $placeholders);
+        $insAwait = $pdo->prepare($sql);
+        $insAwait->execute($params);
+    }
+
+    /**
+     * Retry short InnoDB transactions if a transient serialization deadlock (40001) occurs.
+     *
+     * @template T
+     * @param callable(): T $fn
+     * @return T
+     */
+    private function withDeadlockRetry(callable $fn): mixed
+    {
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            try {
+                return $fn();
+            } catch (\PDOException $e) {
+                if ($e->getCode() === '40001' && $attempt < 2) {
+                    usleep(2000 * ($attempt + 1));
+                    continue;
+                }
+                throw $e;
+            }
+        }
+        return $fn();
     }
 }

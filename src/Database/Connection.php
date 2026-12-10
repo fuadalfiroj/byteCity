@@ -37,11 +37,11 @@ final class Connection
             PDO::ATTR_EMULATE_PREPARES => false,
             PDO::ATTR_STRINGIFY_FETCHES => false,
             PDO::ATTR_TIMEOUT => 5,
+            PDO::MYSQL_ATTR_INIT_COMMAND => "SET NAMES 'utf8mb4' COLLATE 'utf8mb4_bin'",
         ]);
 
-        self::$pdo->exec("SET NAMES 'utf8mb4' COLLATE 'utf8mb4_bin'");
-        self::$pdo->exec("SET SESSION innodb_lock_wait_timeout = 8");
-        self::$pdo->exec("SET SESSION time_zone = '+06:00'");
+        self::$pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        self::$pdo->exec("SET SESSION innodb_lock_wait_timeout = 8, SESSION time_zone = '+06:00'");
 
         return self::$pdo;
     }

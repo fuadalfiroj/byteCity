@@ -205,11 +205,17 @@ final class ConditionParser
             $matchedLen = strlen($m[0]);
             return $this->quotes[(int)$m[1]] ?? '';
         }
-        if (preg_match('/^the\s+number\s+(-?\d+)\b/i', $s, $m)) {
+        // Published enum literals (must run BEFORE bare integer match so 18-25 / 60+ are not sliced!)
+        $enumRegex = '/^(NPSB|BEFTN|RTGS|INTERNAL|ONLINE|POS|STUDENT|SALARIED|BUSINESS|ELDERLY|EXPAT_FAMILY|GENERAL|18-25|26-35|36-45|46-59|60\+|FRAUD|LEGIT|LOGIN|DEVICE_CHANGE|SIM_SWAP|PASSWORD_RESET|BENEFICIARY_ADD|TRANSFER|MFS_CASHOUT|CARD_TXN|BILL_PAY|SALARY_CREDIT|REMITTANCE_IN|ANALYST_VERDICT)(?![a-z0-9_])/i';
+        if (preg_match($enumRegex, $s, $m)) {
+            $matchedLen = strlen($m[0]);
+            return strtoupper($m[1]);
+        }
+        if (preg_match('/^the\s+number\s+(-?\d+)\b(?!-|\+)/i', $s, $m)) {
             $matchedLen = strlen($m[0]);
             return (int)$m[1];
         }
-        if (preg_match('/^(-?\d+)\b(?!\s*(?:or\s+more|or\s+less|minutes?|Taka|times?))/i', $s, $m)) {
+        if (preg_match('/^(-?\d+)\b(?!-|\+)(?!\s*(?:or\s+more|or\s+less|minutes?|Taka|times?))/i', $s, $m)) {
             $matchedLen = strlen($m[0]);
             return (int)$m[1];
         }
@@ -217,12 +223,6 @@ final class ConditionParser
             $matchedLen = strlen($m[0]);
             $l = strtolower($m[0]);
             return $l === 'null' ? null : ($l === 'true');
-        }
-        // Published enum literals and plain-word enum names allowed inside lists
-        $enumRegex = '/^(NPSB|BEFTN|RTGS|INTERNAL|ONLINE|POS|STUDENT|SALARIED|BUSINESS|ELDERLY|EXPAT_FAMILY|GENERAL|18-25|26-35|36-45|46-59|60\+|FRAUD|LEGIT|LOGIN|DEVICE_CHANGE|SIM_SWAP|PASSWORD_RESET|BENEFICIARY_ADD|TRANSFER|MFS_CASHOUT|CARD_TXN|BILL_PAY|SALARY_CREDIT|REMITTANCE_IN|ANALYST_VERDICT)\b/i';
-        if (preg_match($enumRegex, $s, $m)) {
-            $matchedLen = strlen($m[0]);
-            return strtoupper($m[1]);
         }
         $plainEnums = [
             'a transfer' => 'TRANSFER', 'transfers' => 'TRANSFER', 'transfer' => 'TRANSFER',
@@ -238,8 +238,12 @@ final class ConditionParser
             'a beneficiary add' => 'BENEFICIARY_ADD', 'beneficiary add' => 'BENEFICIARY_ADD',
             'an analyst verdict' => 'ANALYST_VERDICT', 'analyst verdict' => 'ANALYST_VERDICT',
             'point of sale' => 'POS', 'online' => 'ONLINE', 'internal' => 'INTERNAL',
-            'expat family' => 'EXPAT_FAMILY', 'elderly' => 'ELDERLY', 'salaried' => 'SALARIED',
-            'student' => 'STUDENT', 'business' => 'BUSINESS', 'general' => 'GENERAL',
+            'expat family customers' => 'EXPAT_FAMILY', 'expat family customer' => 'EXPAT_FAMILY', 'expat family' => 'EXPAT_FAMILY',
+            'elderly customers' => 'ELDERLY', 'elderly customer' => 'ELDERLY', 'elderly' => 'ELDERLY',
+            'salaried customers' => 'SALARIED', 'salaried customer' => 'SALARIED', 'salaried' => 'SALARIED',
+            'student customers' => 'STUDENT', 'student customer' => 'STUDENT', 'student' => 'STUDENT',
+            'business customers' => 'BUSINESS', 'business customer' => 'BUSINESS', 'business' => 'BUSINESS',
+            'general customers' => 'GENERAL', 'general customer' => 'GENERAL', 'general' => 'GENERAL',
         ];
         foreach ($plainEnums as $phrase => $code) {
             if (preg_match('/^' . preg_quote($phrase, '/') . '(?=\s*(?:,|or\b|$))/iu', $s, $m)) {
@@ -308,9 +312,15 @@ final class ConditionParser
         }
 
         // Prefix all group: "all of these:", "N things come together:", etc.
-        if (preg_match('/^(?:all\s+of\s+(?:these(?:\s+conditions)?|the\s+following)(?:\s+(?:hold|are\s+(?:true|met)))?|(?:the\s+following\s+)?(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:things|conditions|checks)(?:\s+(?:come\s+together|hold|are\s+(?:true|met)))?)\s*:\s*/iu', $rem, $m)) {
+        if (preg_match('/^(?:all\s+of\s+(?:these(?:\s+conditions)?|the\s+following)(?:\s+(?:hold|are\s+(?:true|met)))?|(?:the\s+following\s+)?(\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:things|conditions|checks)(?:\s+(?:come\s+together|hold|are\s+(?:true|met)))?)\s*:\s*/iu', $rem, $m)) {
             $this->pos += strlen($m[0]);
-            return ['all' => $this->parseColonGroup('all')];
+            $limit = null;
+            if (!empty($m[1])) {
+                $wordMap = ['two'=>2,'three'=>3,'four'=>4,'five'=>5,'six'=>6,'seven'=>7,'eight'=>8,'nine'=>9,'ten'=>10];
+                $rawCnt = strtolower($m[1]);
+                $limit = $wordMap[$rawCnt] ?? (int)$rawCnt;
+            }
+            return ['all' => $this->parseColonGroup('all', $limit)];
         }
 
         // Prefix any group: "any one of these:", "any of these:", etc.
@@ -356,12 +366,15 @@ final class ConditionParser
      *
      * @return array<int, array<string, mixed>>
      */
-    private function parseColonGroup(string $kind): array
+    private function parseColonGroup(string $kind, ?int $expectedCount = null): array
     {
         $items = [];
         $items[] = $this->parseNode();
 
         while ($this->pos < $this->len) {
+            if ($expectedCount !== null && count($items) >= $expectedCount) {
+                break;
+            }
             $this->skipWhitespace();
             $rem = substr($this->src, $this->pos);
 
@@ -374,13 +387,13 @@ final class ConditionParser
             }
 
             if ($kind === 'all') {
-                if (preg_match('/^(?:,\s*and\s+(?:on\s+top\s+of\s+(?:that|both\s+of\s+those)\s+)?|\s+and\s+(?:on\s+top\s+of\s+(?:that|both\s+of\s+those)\s+)?|,\s*)/iu', $rem, $m)) {
+                if (preg_match('/^(?:,?\s*and\s+(?:on\s+top\s+of\s+(?:that|both\s+of\s+those)\s+)?|,\s*)/iu', $rem, $m)) {
                     $this->pos += strlen($m[0]);
                     $items[] = $this->parseNode();
                     continue;
                 }
             } else {
-                if (preg_match('/^(?:,\s*or\s+|\s+or\s+|,\s*)/iu', $rem, $m)) {
+                if (preg_match('/^(?:,?\s*or\s+|,\s*)/iu', $rem, $m)) {
                     $this->pos += strlen($m[0]);
                     $items[] = $this->parseNode();
                     continue;
@@ -438,10 +451,10 @@ final class ConditionParser
     private function peekTopSeparator(): ?array
     {
         $rem = substr($this->src, $this->pos);
-        if (preg_match('/^(?:,\s*and\s+(?:on\s+top\s+of\s+(?:that|both\s+of\s+those)\s+)?|\s+and\s+(?:on\s+top\s+of\s+(?:that|both\s+of\s+those)\s+)?)/iu', $rem, $m)) {
+        if (preg_match('/^,?\s*and\s+(?:on\s+top\s+of\s+(?:that|both\s+of\s+those)\s+)?/iu', $rem, $m)) {
             return ['kind' => 'and', 'len' => strlen($m[0])];
         }
-        if (preg_match('/^(?:,\s*or\s+|\s+or\s+)/iu', $rem, $m)) {
+        if (preg_match('/^,?\s*or\s+/iu', $rem, $m)) {
             return ['kind' => 'or', 'len' => strlen($m[0])];
         }
         if (preg_match('/^,\s*/u', $rem, $m)) {

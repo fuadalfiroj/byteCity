@@ -34,6 +34,39 @@ final class EventValidator
     public const MONEY_OUT_TYPES = ['TRANSFER', 'MFS_CASHOUT', 'CARD_TXN', 'BILL_PAY'];
     public const MONEY_TYPES = ['SALARY_CREDIT', 'REMITTANCE_IN', 'TRANSFER', 'MFS_CASHOUT', 'CARD_TXN', 'BILL_PAY'];
 
+    /**
+     * Exact top-level non-envelope fields defined per event type (§7.3). Any unlisted field is ignored (§7.2).
+     *
+     * @var array<string, array<int, string>>
+     */
+    public const ALLOWED_TOP_FIELDS_BY_TYPE = [
+        'ANALYST_VERDICT' => ['ref_seq', 'verdict'],
+        'BENEFICIARY_ADD' => ['customer', 'beneficiary'],
+        'BILL_PAY' => ['customer', 'account_id', 'amount', 'biller_category'],
+        'CARD_TXN' => ['customer', 'account_id', 'amount', 'card_id', 'merchant', 'entry_mode'],
+        'DEVICE_CHANGE' => ['customer', 'old_device_id', 'new_device_id'],
+        'LOGIN' => ['customer', 'device_id', 'geo', 'success'],
+        'MFS_CASHOUT' => ['customer', 'account_id', 'amount', 'agent_id', 'geo', 'memo'],
+        'PASSWORD_RESET' => ['customer', 'device_id', 'method'],
+        'REMITTANCE_IN' => ['customer', 'account_id', 'amount', 'source_country'],
+        'RULES_UPDATE' => ['rules'],
+        'SALARY_CREDIT' => ['customer', 'account_id', 'amount', 'source'],
+        'SESSION_END' => [],
+        'SESSION_START' => ['config'],
+        'SIM_SWAP' => ['customer'],
+        'TRANSFER' => ['customer', 'account_id', 'amount', 'rail', 'device_id', 'geo', 'counterparty', 'memo'],
+    ];
+
+    public const ENVELOPE_FIELDS = ['session_id', 'seq', 'type', 'ts', 'received_at'];
+
+    public static function isFieldAllowedForType(string $type, string $topField): bool
+    {
+        if (in_array($topField, self::ENVELOPE_FIELDS, true)) {
+            return true;
+        }
+        return in_array($topField, self::ALLOWED_TOP_FIELDS_BY_TYPE[$type] ?? [], true);
+    }
+
     private const SEGMENTS = ['STUDENT', 'SALARIED', 'BUSINESS', 'ELDERLY', 'EXPAT_FAMILY', 'GENERAL'];
     private const AGE_BANDS = ['18-25', '26-35', '36-45', '46-59', '60+'];
     private const RAILS = ['NPSB', 'BEFTN', 'RTGS', 'INTERNAL'];

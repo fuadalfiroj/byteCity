@@ -186,6 +186,19 @@ $edgeCases = [
         ],
     ],
     [
+        'label' => 'Age band list with 60+ and spoken count inside both',
+        'text' => 'If both two things hold: the customer\'s age band is one of 18-25 or 60+ and this event is a card payment, and the amount is 50 or more, then hold it for the analysts as card testing, and keep checking the rest.',
+        'when' => [
+            'all' => [
+                ['all' => [
+                    ['fact' => 'event.customer.age_band', 'op' => 'in', 'value' => ['18-25', '60+']],
+                    ['fact' => 'event.type', 'op' => 'eq', 'value' => 'CARD_TXN'],
+                ]],
+                ['fact' => 'event.amount', 'op' => 'gte', 'value' => 50],
+            ],
+        ],
+    ],
+    [
         'label' => 'Negative integer & aged 60 or more & elderly',
         'text' => 'Hold it for the analysts as a social engineering scam when all of these: the customer is aged 60 or more, the customer is an elderly customer, and the amount is more than -5. Once that matches, keep checking the rest.',
         'when' => [

@@ -195,8 +195,8 @@ final class LeafMapper
             return ['fact' => 'event.customer.age_band', 'op' => 'eq', 'value' => $m[1]];
         }
 
-        // Event type shorthands ("it is a transfer", "it's a card payment", etc.)
-        if (preg_match('/^(?:it(?:\'s|\s+is)|the\s+event\s+is)\s+(?:an?\s+)?(.+)$/i', $l, $m)) {
+        // Event type shorthands ("it is a transfer", "this event is a card payment", etc.)
+        if (preg_match('/^(?:it(?:\'s|\s+is)|this(?:\s+(?:event|transaction|payment))?\s+is|the\s+(?:event|transaction|payment)\s+is)\s+(?:an?\s+)?(.+)$/i', $l, $m)) {
             $rhs = trim($m[1]);
             $evtMap = [
                 'transfer' => 'TRANSFER',
@@ -226,13 +226,7 @@ final class LeafMapper
         $s = trim($subject, " \t\n\r\0\x0B.,:");
         $l = strtolower($s);
 
-        // 1. Check if it is a feature f.* first when rolling-window, mins-since, or aggregate cues appear
-        $feature = $this->tryResolveFeature($s, $l);
-        if ($feature !== null) {
-            return $feature;
-        }
-
-        // 2. Built-in facts (8 keywords)
+        // 1. Built-in facts (8 keywords) checked before feature-window heuristics
         if (str_contains($l, 'beneficiary') && (str_contains($l, 'minute') || str_contains($l, 'since') || str_contains($l, 'ago') || str_contains($l, 'added'))) {
             if (!preg_match('/\b(?:bank|name)\b/i', $l) && !preg_match('/\b(?:saved\s+payee\'?s|beneficiary\'?s)\s+account/i', $l)) {
                 return 'counterparty.mins_since_beneficiary_add';
@@ -250,7 +244,7 @@ final class LeafMapper
         if (preg_match('/\b(?:percent|percentage|%)\b.*\bmonthly\b|\bmonthly\b.*\b(?:percent|percentage)\b|\bpct\s+of\s+monthly\b/i', $l)) {
             return 'txn.amount_pct_of_monthly_avg';
         }
-        if (preg_match('/\bwhether\b.*\bpayee\b.*\b(?:new|never\s+paid\s+before)\b|\bpayee\s+is\s+new\b/i', $l)) {
+        if (!preg_match('/\b(?:sum\s+of|earlier|minutes?)\b/i', $l) && preg_match('/\bwhether\b.*\bpayee\b.*\b(?:new|never\s+paid\s+before)\b|\bpayee\s+is\s+new\b/i', $l)) {
             return 'counterparty.is_new';
         }
         if (preg_match('/\bdays\s+ago\b.*\bfirst\s+paid\b|\bhow\s+many\s+days\s+ago\b.*\bpayee\b|\bdays\s+since\s+first\s+paid\b/i', $l)) {
@@ -258,6 +252,12 @@ final class LeafMapper
         }
         if (preg_match('/\bconfirmed\b.*\bfraud|\bwhether\b.*\bfraudster\b/i', $l)) {
             return 'counterparty.confirmed_fraud';
+        }
+
+        // 2. Check if it is a feature f.* when rolling-window, mins-since, or aggregate cues appear
+        $feature = $this->tryResolveFeature($s, $l);
+        if ($feature !== null) {
+            return $feature;
         }
 
         // 3. Event fields (36 keywords; specific phrases before general ones)
@@ -505,8 +505,12 @@ final class LeafMapper
         $enumMap = [
             'npsb' => 'NPSB', 'beftn' => 'BEFTN', 'rtgs' => 'RTGS', 'internal' => 'INTERNAL',
             'online' => 'ONLINE', 'pos' => 'POS', 'point of sale' => 'POS',
-            'student' => 'STUDENT', 'salaried' => 'SALARIED', 'business' => 'BUSINESS',
-            'elderly' => 'ELDERLY', 'expat family' => 'EXPAT_FAMILY', 'expat_family' => 'EXPAT_FAMILY', 'general' => 'GENERAL',
+            'expat family customers' => 'EXPAT_FAMILY', 'expat family customer' => 'EXPAT_FAMILY', 'expat family' => 'EXPAT_FAMILY', 'expat_family' => 'EXPAT_FAMILY',
+            'elderly customers' => 'ELDERLY', 'elderly customer' => 'ELDERLY', 'elderly' => 'ELDERLY',
+            'salaried customers' => 'SALARIED', 'salaried customer' => 'SALARIED', 'salaried' => 'SALARIED',
+            'student customers' => 'STUDENT', 'student customer' => 'STUDENT', 'student' => 'STUDENT',
+            'business customers' => 'BUSINESS', 'business customer' => 'BUSINESS', 'business' => 'BUSINESS',
+            'general customers' => 'GENERAL', 'general customer' => 'GENERAL', 'general' => 'GENERAL',
             '18-25' => '18-25', '26-35' => '26-35', '36-45' => '36-45', '46-59' => '46-59', '60+' => '60+',
             'fraud' => 'FRAUD', 'legit' => 'LEGIT',
             'a transfer' => 'TRANSFER', 'transfer' => 'TRANSFER',
