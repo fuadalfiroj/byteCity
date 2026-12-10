@@ -1,2 +1,4 @@
 RewriteEngine On
+RewriteRule ^\.env - [F,L]
+RewriteCond %{REQUEST_URI} !/public/index\.php$
 RewriteRule ^(.*)$ public/index.php [QSA,L]
