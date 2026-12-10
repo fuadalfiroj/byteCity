@@ -114,7 +114,7 @@ final class RuleTokenizer
     {
         // Case A: Outcome-first (starts with Approve/Hold/Decline)
         if (preg_match('/^(?:approve|hold|decline)\b/iu', $text)) {
-            if (preg_match('/\b(when|if)\b/iu', $text, $m, PREG_OFFSET_CAPTURE)) {
+            if (preg_match('/\b(whenever|when|if)\b/iu', $text, $m, PREG_OFFSET_CAPTURE)) {
                 $pos = (int)$m[0][1];
                 $outcome = trim(substr($text, 0, $pos), " \t\n\r\0\x0B,.;:");
                 $cond = trim(substr($text, $pos + strlen($m[0][0])), " \t\n\r\0\x0B,.;:");
@@ -123,8 +123,8 @@ final class RuleTokenizer
             throw new CompilationFailedException('Outcome-first rule missing when/if condition separator');
         }
 
-        // Case B: Condition-first starting with If / When
-        $stripped = preg_replace('/^(?:if|when)\s+/iu', '', $text) ?? $text;
+        // Case B: Condition-first starting with If / When / Whenever
+        $stripped = preg_replace('/^(?:if|whenever|when)\s+/iu', '', $text) ?? $text;
 
         // Split on ", then <outcome>" or " then <outcome>" or trailing ", <decision> it ..."
         if (preg_match('/[,;.]?\s+\bthen\b\s+((?:approve|hold|decline)\b.+)$/iu', $stripped, $m, PREG_OFFSET_CAPTURE)) {

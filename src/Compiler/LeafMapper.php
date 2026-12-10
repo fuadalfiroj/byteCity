@@ -140,10 +140,10 @@ final class LeafMapper
         }
 
         // Home geo boolean
-        if (preg_match('/\b(?:outside|not\s+(?:in|from))\s+(?:the\s+)?(?:customer\'?s\s+)?(?:home\s+(?:city|district|geo)|usual\s+(?:city|district))\b/i', $l)) {
+        if (preg_match('/\b(?:outside|not\s+(?:in|from)|differs\s+from|different\s+from|isn\'?t\s+(?:in|from))\s+(?:the\s+|their\s+|this\s+customer\'?s\s+|the\s+customer\'?s\s+)?(?:(?:usual\s+)?home\s+(?:city|district|geo)|usual\s+(?:home\s+)?(?:city|district|geo))\b/i', $l)) {
             return ['fact' => 'txn.geo_is_home', 'op' => 'eq', 'value' => false];
         }
-        if (preg_match('/\b(?:in|from|at|matches)\s+(?:the\s+)?(?:customer\'?s\s+)?(?:home\s+(?:city|district|geo)|usual\s+(?:city|district))\b/i', $l)
+        if (preg_match('/\b(?:in|from|at|matches)\s+(?:the\s+|their\s+|this\s+customer\'?s\s+|the\s+customer\'?s\s+)?(?:(?:usual\s+)?home\s+(?:city|district|geo)|usual\s+(?:home\s+)?(?:city|district|geo))\b/i', $l)
             && !preg_match('/\b(?:equals|is\s+equal\s+to|is\s+not|is\s+one\s+of|is\s+none\s+of|is\s+missing)\b/i', $l)
         ) {
             return ['fact' => 'txn.geo_is_home', 'op' => 'eq', 'value' => true];
@@ -312,7 +312,7 @@ final class LeafMapper
     {
         // Quick check: does this phrase describe a historical feature (vs current event field / built-in fact)?
         $isHistorical = (bool)preg_match(
-            '/\b(earlier|before\s+this|minutes\s+before|minutes\s+ago|latest|most\s+recent|was\s+swapped|was\s+reset|logged\s+in|changed\s+device|failed\s+to\s+log\s+in|failed\s+logins|already\s+(?:sent|made)|number\s+of|sum\s+of|total\s+(?:amount|outgoing)|largest|maximum|different\s+values|distinct|unique|minutes\s+since|last\s+(?:earlier|transfer|outgoing|password\s+reset|memo)|moved\s+the\s+account)\b/i',
+            '/\b(earlier|before\s+this|minutes\s+before|minutes\s+ago|latest|most\s+recent|was\s+swapped|was\s+reset|logged\s+in|(?:changed|switched)\s+(?:to\s+a\s+)?(?:new|different)?\s*device|failed\s+to\s+log\s+in|failed\s+logins|already\s+(?:sent|made)|number\s+of|sum\s+of|total\s+(?:amount|outgoing)|largest|maximum|different\s+values|distinct|unique|minutes\s+since|last\s+(?:earlier|transfer|outgoing|password\s+reset|memo)|moved\s+(?:the|their|this\s+customer\'?s)\s+account)\b/i',
             $l
         );
 
@@ -378,7 +378,7 @@ final class LeafMapper
             $events = ['LOGIN', 'TRANSFER'];
         } elseif (str_contains($l, 'sim swap') || str_contains($l, 'sim was swapped')) {
             $events = ['SIM_SWAP'];
-        } elseif (str_contains($l, 'device change') || str_contains($l, 'moved the account') || str_contains($l, 'changed device') || (str_contains($l, 'device') && str_contains($l, 'change'))) {
+        } elseif (str_contains($l, 'device change') || preg_match('/\bmoved\s+(?:the|their|this\s+customer\'?s)\s+account\b/i', $l) || str_contains($l, 'changed device') || str_contains($l, 'changed to a new device') || str_contains($l, 'switched to a different device') || (str_contains($l, 'device') && str_contains($l, 'change'))) {
             $events = ['DEVICE_CHANGE'];
         } elseif (str_contains($l, 'password reset') || (str_contains($l, 'password') && str_contains($l, 'reset'))) {
             $events = ['PASSWORD_RESET'];
@@ -414,7 +414,7 @@ final class LeafMapper
 
         // 4. Determine key field (check specific keys before generic customer/account)
         $key = null;
-        if (preg_match('/\b(?:same\s+payee|same\s+counterparty|same\s+recipient|this\s+recipient|to\s+this\s+payee|to\s+the\s+same\s+payee|to\s+the\s+payee|for\s+the\s+same\s+payee|counterparty\.account_id)\b/i', $l)) {
+        if (preg_match('/\b(?:same\s+payee|same\s+counterparty|same\s+recipient|this\s+recipient|to\s+this\s+(?:same\s+)?payee|to\s+the\s+same\s+payee|to\s+the\s+payee|for\s+the\s+same\s+payee|counterparty\.account_id)\b/i', $l)) {
             $key = 'counterparty.account_id';
         } elseif (preg_match('/\b(?:of\s+the\s+same\s+device|from\s+the\s+same\s+device|on\s+the\s+same\s+device|on\s+this\s+device)\b/i', $l) || ($events === ['LOGIN_FAIL'] && str_contains($l, 'device') && !str_contains($l, 'different'))) {
             $key = 'device_id';

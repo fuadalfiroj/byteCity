@@ -52,8 +52,8 @@ final class Config
             'compiler' => [
                 'mode' => strtolower($get('NW_COMPILER_MODE', 'hybrid')), // 'hybrid' | 'deterministic'
                 'gemini_api_key' => $get('NW_GEMINI_API_KEY', ''),
-                'gemini_model' => $get('NW_GEMINI_MODEL', 'gemini-2.5-flash'),
-                'gemini_timeout_ms' => max(1000, min(5000, (int)$get('NW_GEMINI_TIMEOUT_MS', '3500'))),
+                'gemini_model' => $get('NW_GEMINI_MODEL', 'gemini-flash-lite-latest,gemini-3.5-flash-lite,gemini-3-flash-preview'),
+                'gemini_timeout_ms' => max(1000, min(6500, (int)$get('NW_GEMINI_TIMEOUT_MS', '6500'))),
             ],
         ];
 

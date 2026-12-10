@@ -58,13 +58,31 @@ $mockSuccess = static function () use (&$calls2): array {
 $compiler2 = new RuleCompiler(new GeminiFallback($mockSuccess));
 $res2 = $compiler2->compileSingleRule((object)[
     'id' => 'R2', 'priority' => 1, 'enabled' => true,
-    'text' => 'Weird phrasing that fails structural parser.'
+    'text' => 'Weird phrasing that will decline when something happens.'
 ]);
 checkHybrid(
     $calls2 === 1 && $res2['when'] === ['fact' => 'f.failed_logins_45m', 'op' => 'gte', 'value' => 3]
     && $res2['then']['freeze'] === true && $res2['stop'] === true,
     'Fallback compiles structural failure via Gemini',
     $res2
+);
+
+// 2b. Surgical AST merge preserves known deterministic leaves and only fills __undefined__
+$merged = RuleCompiler::mergeUndefinedLeaves(
+    ['all' => [
+        ['fact' => 'f.last_memo', 'op' => 'neq', 'value' => 'nope'],
+        ['fact' => '__undefined__', 'op' => 'lte', 'value' => 20],
+    ]],
+    ['all' => [
+        ['fact' => 'f.last_out_memo', 'op' => 'neq', 'value' => 'nope'],
+        ['fact' => 'f.mins_since_device_change', 'op' => 'lte', 'value' => 20],
+    ]]
+);
+checkHybrid(
+    ($merged['all'][0]['fact'] ?? '') === 'f.last_memo'
+    && ($merged['all'][1]['fact'] ?? '') === 'f.mins_since_device_change',
+    'Surgical merge preserves deterministic f.last_memo and fills __undefined__',
+    $merged
 );
 
 // 3. Hallucinated keyword from LLM (e.g. f.out_count_45m) is forcibly sanitized to __undefined__
@@ -109,7 +127,7 @@ $res4 = $compiler4->compileSingleRule((object)[
     'text' => "If the customer's risk score is more than 80, then decline it as mule activity, and don't check any further rules."
 ]);
 checkHybrid(
-    $calls4 === 1 && $res4['when'] === ['fact' => '__undefined__', 'op' => 'gt', 'value' => 80],
+    $calls4 >= 1 && $res4['when'] === ['fact' => '__undefined__', 'op' => 'gt', 'value' => 80],
     'Gemini 503 outage falls back cleanly to deterministic __undefined__ AST without 422',
     $res4
 );

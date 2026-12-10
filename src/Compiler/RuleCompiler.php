@@ -91,9 +91,10 @@ final class RuleCompiler
             }
         }
 
-        $compiledCore = $this->compileCore($text, $hybridActive);
+        $cacheable = true;
+        $compiledCore = $this->compileCore($text, $hybridActive, $cacheable);
 
-        if ($pdo !== null) {
+        if ($pdo !== null && $cacheable) {
             $ins = $pdo->prepare('INSERT IGNORE INTO compiled_rule_cache (text_hash, compiled_json) VALUES (?, ?)');
             $ins->execute([$hash, json_encode($compiledCore, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
         }
@@ -112,8 +113,9 @@ final class RuleCompiler
      * @return array{when: array<string, mixed>, then: array{decision: string, reason: string, freeze: bool}, stop: bool}
      * @throws CompilationFailedException
      */
-    private function compileCore(string $text, bool $hybridActive): array
+    private function compileCore(string $text, bool $hybridActive, bool &$cacheable): array
     {
+        $cacheable = true;
         $detCore = null;
         $detException = null;
 
@@ -133,13 +135,26 @@ final class RuleCompiler
             $detException = $e;
         }
 
-        if ($hybridActive) {
+        if ($hybridActive && preg_match('/\b(?:approve|hold|decline)\b/i', $text)) {
             $fallback = $this->geminiFallback ?? new GeminiFallback();
             try {
-                return $fallback->compile($text);
-            } catch (CompilationFailedException $llmErr) {
-                // If deterministic parsed structure cleanly (with __undefined__), preserve it rather than failing 422
+                $llmCore = $fallback->compile($text);
                 if ($detCore !== null) {
+                    // Preserve every leaf deterministic already resolved; only fill __undefined__ leaves from LLM
+                    $mergedWhen = self::mergeUndefinedLeaves($detCore['when'], $llmCore['when']);
+                    return [
+                        'when' => $mergedWhen,
+                        'then' => $detCore['then'],
+                        'stop' => $detCore['stop'],
+                    ];
+                }
+                return $llmCore;
+            } catch (CompilationFailedException $llmErr) {
+                error_log('[NightWatch] GeminiFallback error: ' . $llmErr->getMessage());
+                // If deterministic parsed structure cleanly (with __undefined__), preserve it rather than failing 422,
+                // and avoid poisoning compiled_rule_cache on transient LLM failure.
+                if ($detCore !== null) {
+                    $cacheable = false;
                     return $detCore;
                 }
                 throw $detException ?? $llmErr;
@@ -173,5 +188,39 @@ final class RuleCompiler
             return self::containsUndefinedFact($node['not']);
         }
         return false;
+    }
+
+    /**
+     * Surgically fill only __undefined__ deterministic leaves from a structurally aligned LLM AST,
+     * never overwriting facts that deterministic compilation already identified.
+     *
+     * @param array<string, mixed> $detNode
+     * @param array<string, mixed> $llmNode
+     * @return array<string, mixed>
+     */
+    public static function mergeUndefinedLeaves(array $detNode, array $llmNode): array
+    {
+        if (isset($detNode['fact'])) {
+            if ($detNode['fact'] === '__undefined__' && isset($llmNode['fact']) && $llmNode['fact'] !== '__undefined__') {
+                $detNode['fact'] = $llmNode['fact'];
+            }
+            return $detNode;
+        }
+        foreach (['all', 'any'] as $group) {
+            if (isset($detNode[$group]) && is_array($detNode[$group])) {
+                $llmChildren = (isset($llmNode[$group]) && is_array($llmNode[$group])) ? $llmNode[$group] : [];
+                $merged = [];
+                foreach ($detNode[$group] as $idx => $child) {
+                    $llmChild = (isset($llmChildren[$idx]) && is_array($llmChildren[$idx])) ? $llmChildren[$idx] : [];
+                    $merged[] = self::mergeUndefinedLeaves($child, $llmChild);
+                }
+                return [$group => $merged];
+            }
+        }
+        if (isset($detNode['not']) && is_array($detNode['not'])) {
+            $llmChild = (isset($llmNode['not']) && is_array($llmNode['not'])) ? $llmNode['not'] : [];
+            return ['not' => self::mergeUndefinedLeaves($detNode['not'], $llmChild)];
+        }
+        return $detNode;
     }
 }
