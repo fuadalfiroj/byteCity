@@ -331,7 +331,7 @@ final class LeafMapper
 
         // 1. Determine metric
         $metric = null;
-        if (preg_match('/\b(?:different|distinct|unique)(?:\s+values\s+of)?\s+(?:event\.)?([a-z0-9_.]+)/i', $l, $dm)) {
+        if (preg_match('/\b(?:(?:number\s+of|how\s+many|count\s+of)\s+(?:different|distinct|unique)|(?:different\s+values\s+of|distinct|unique))(?:\s+values\s+of)?\s+(?:event\.)?([a-z0-9_.]+)/i', $l, $dm)) {
             $targetWord = $dm[1];
             if (preg_match('/^agent/i', $targetWord)) {
                 $metric = 'COUNT_DISTINCT:agent_id';

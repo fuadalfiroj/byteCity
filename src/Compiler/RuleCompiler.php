@@ -32,11 +32,96 @@ final class RuleCompiler
      */
     public function compileRuleset(stdClass $ruleset, ?PDO $pdo = null): array
     {
-        $compiledRules = [];
+        $cfg = Config::load()['compiler'];
+        $hybridActive = ($cfg['mode'] === 'hybrid' && ($cfg['gemini_api_key'] !== '' || $this->geminiFallback !== null));
+        $rev = self::compilerRevision();
 
-        foreach ($ruleset->rules as $ruleObj) {
-            $compiledRules[] = $this->compileSingleRule($ruleObj, $pdo);
+        $compiledByIdx = [];
+        $needsLlm = [];
+
+        foreach ($ruleset->rules as $idx => $ruleObj) {
+            $text = (string)$ruleObj->text;
+            $hash = hash('sha256', $rev . ':' . ($hybridActive ? 'H' : 'D') . "\0" . $text);
+
+            if ($pdo !== null) {
+                $stmt = $pdo->prepare('SELECT compiled_json FROM compiled_rule_cache WHERE text_hash = ?');
+                $stmt->execute([$hash]);
+                $cached = $stmt->fetchColumn();
+                if (is_string($cached)) {
+                    $decoded = json_decode($cached, true);
+                    if (is_array($decoded)) {
+                        $decoded['id'] = (string)$ruleObj->id;
+                        $decoded['priority'] = (int)$ruleObj->priority;
+                        $decoded['enabled'] = (bool)$ruleObj->enabled;
+                        $compiledByIdx[$idx] = $decoded;
+                        continue;
+                    }
+                }
+            }
+
+            $detCore = null;
+            $detException = null;
+            try {
+                $detCore = self::compileDeterministicCore($text);
+                if (!self::containsUndefinedFact($detCore['when'])) {
+                    self::storeCache($pdo, $hash, $detCore);
+                    $compiledByIdx[$idx] = self::attachMeta($ruleObj, $detCore);
+                    continue;
+                }
+            } catch (CompilationFailedException $e) {
+                $detException = $e;
+            }
+
+            if ($hybridActive && preg_match('/\b(?:approve|hold|decline)\b/i', $text)) {
+                $needsLlm[$idx] = [
+                    'ruleObj' => $ruleObj,
+                    'text' => $text,
+                    'hash' => $hash,
+                    'detCore' => $detCore,
+                    'detException' => $detException,
+                ];
+            } elseif ($detCore !== null) {
+                self::storeCache($pdo, $hash, $detCore);
+                $compiledByIdx[$idx] = self::attachMeta($ruleObj, $detCore);
+            } else {
+                throw $detException ?? new CompilationFailedException('Unable to compile rule');
+            }
         }
+
+        if ($needsLlm !== []) {
+            $fallback = $this->geminiFallback ?? new GeminiFallback();
+            $texts = array_map(static fn(array $item): string => $item['text'], $needsLlm);
+            $batchResults = $fallback->compileBatch($texts);
+
+            foreach ($needsLlm as $idx => $item) {
+                $res = $batchResults[$idx] ?? [];
+                if (isset($res['ast'])) {
+                    $finalCore = $item['detCore'] !== null
+                        ? [
+                            'when' => self::mergeUndefinedLeaves($item['detCore']['when'], $res['ast']['when']),
+                            'then' => $item['detCore']['then'],
+                            'stop' => $item['detCore']['stop'],
+                        ]
+                        : $res['ast'];
+                    self::storeCache($pdo, $item['hash'], $finalCore);
+                    $compiledByIdx[$idx] = self::attachMeta($item['ruleObj'], $finalCore);
+                } elseif ($item['detCore'] !== null) {
+                    $err = $res['error'] ?? null;
+                    if ($err instanceof CompilationFailedException) {
+                        error_log('[NightWatch] GeminiFallback error: ' . $err->getMessage());
+                    }
+                    $compiledByIdx[$idx] = self::attachMeta($item['ruleObj'], $item['detCore']);
+                } else {
+                    $err = $res['error'] ?? null;
+                    if ($err instanceof CompilationFailedException) {
+                        error_log('[NightWatch] GeminiFallback error: ' . $err->getMessage());
+                    }
+                    throw $item['detException'] ?? ($err instanceof CompilationFailedException ? $err : new CompilationFailedException('Unable to compile rule'));
+                }
+            }
+        }
+
+        $compiledRules = array_values($compiledByIdx);
 
         // Sort rules by priority ASC, then id ascending UTF-8 code-point order
         usort($compiledRules, static function (array $a, array $b): int {
@@ -66,15 +151,7 @@ final class RuleCompiler
         $cfg = Config::load()['compiler'];
         $hybridActive = ($cfg['mode'] === 'hybrid' && ($cfg['gemini_api_key'] !== '' || $this->geminiFallback !== null));
 
-        $rev = (int)max(
-            @filemtime(__FILE__) ?: 0,
-            @filemtime(__DIR__ . '/RuleTokenizer.php') ?: 0,
-            @filemtime(__DIR__ . '/ConditionParser.php') ?: 0,
-            @filemtime(__DIR__ . '/LeafMapper.php') ?: 0,
-            @filemtime(__DIR__ . '/KeywordCatalog.php') ?: 0,
-            @filemtime(__DIR__ . '/GeminiFallback.php') ?: 0
-        );
-        $hash = hash('sha256', $rev . ':' . ($hybridActive ? 'H' : 'D') . "\0" . $text);
+        $hash = hash('sha256', self::compilerRevision() . ':' . ($hybridActive ? 'H' : 'D') . "\0" . $text);
 
         if ($pdo !== null) {
             $stmt = $pdo->prepare('SELECT compiled_json FROM compiled_rule_cache WHERE text_hash = ?');
@@ -94,19 +171,67 @@ final class RuleCompiler
         $cacheable = true;
         $compiledCore = $this->compileCore($text, $hybridActive, $cacheable);
 
-        if ($pdo !== null && $cacheable) {
-            $ins = $pdo->prepare('INSERT IGNORE INTO compiled_rule_cache (text_hash, compiled_json) VALUES (?, ?)');
-            $ins->execute([$hash, json_encode($compiledCore, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+        if ($cacheable) {
+            self::storeCache($pdo, $hash, $compiledCore);
         }
 
+        return self::attachMeta($ruleObj, $compiledCore);
+    }
+
+    private static function compilerRevision(): int
+    {
+        return (int)max(
+            @filemtime(__FILE__) ?: 0,
+            @filemtime(__DIR__ . '/RuleTokenizer.php') ?: 0,
+            @filemtime(__DIR__ . '/ConditionParser.php') ?: 0,
+            @filemtime(__DIR__ . '/LeafMapper.php') ?: 0,
+            @filemtime(__DIR__ . '/KeywordCatalog.php') ?: 0,
+            @filemtime(__DIR__ . '/GeminiFallback.php') ?: 0
+        );
+    }
+
+    /**
+     * @return array{when: array<string, mixed>, then: array{decision: string, reason: string, freeze: bool}, stop: bool}
+     * @throws CompilationFailedException
+     */
+    private static function compileDeterministicCore(string $text): array
+    {
+        $split = RuleTokenizer::splitRule($text);
+        $parser = new ConditionParser();
+        $when = $parser->parse($split['condition_text'], $split['quotes']);
+        return [
+            'when' => $when,
+            'then' => $split['then'],
+            'stop' => $split['stop'],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $core
+     * @return array<string, mixed>
+     */
+    private static function attachMeta(stdClass $ruleObj, array $core): array
+    {
         return [
             'id' => (string)$ruleObj->id,
             'priority' => (int)$ruleObj->priority,
             'enabled' => (bool)$ruleObj->enabled,
-            'when' => $compiledCore['when'],
-            'then' => $compiledCore['then'],
-            'stop' => $compiledCore['stop'],
+            'when' => $core['when'],
+            'then' => $core['then'],
+            'stop' => $core['stop'],
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $core
+     */
+    private static function storeCache(?PDO $pdo, string $hash, array $core): void
+    {
+        if ($pdo === null) {
+            return;
+        }
+        $ins = $pdo->prepare('INSERT IGNORE INTO compiled_rule_cache (text_hash, compiled_json) VALUES (?, ?)');
+        $ins->execute([$hash, json_encode($core, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
     }
 
     /**
@@ -120,15 +245,8 @@ final class RuleCompiler
         $detException = null;
 
         try {
-            $split = RuleTokenizer::splitRule($text);
-            $parser = new ConditionParser();
-            $when = $parser->parse($split['condition_text'], $split['quotes']);
-            $detCore = [
-                'when' => $when,
-                'then' => $split['then'],
-                'stop' => $split['stop'],
-            ];
-            if (!self::containsUndefinedFact($when)) {
+            $detCore = self::compileDeterministicCore($text);
+            if (!self::containsUndefinedFact($detCore['when'])) {
                 return $detCore;
             }
         } catch (CompilationFailedException $e) {

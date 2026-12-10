@@ -87,7 +87,7 @@ final class GeminiFallback
             if ($remainingMs < 400) {
                 break;
             }
-            $attemptTimeoutMs = ($idx < count($modelList) - 1) ? min($remainingMs, 3000) : $remainingMs;
+            $attemptTimeoutMs = ($idx < count($modelList) - 1) ? min($remainingMs, 3400) : $remainingMs;
 
             $endpoint = sprintf(
                 'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent',
@@ -103,32 +103,174 @@ final class GeminiFallback
                 continue;
             }
 
-            if ($resp['status'] < 200 || $resp['status'] >= 300) {
-                $lastErr = new CompilationFailedException("Gemini ({$model}) HTTP error status " . $resp['status']);
+            try {
+                return self::parseGeminiHttpResponse($resp, $model);
+            } catch (CompilationFailedException $e) {
+                $lastErr = $e;
                 continue;
             }
-
-            $outer = json_decode($resp['body'], true);
-            if (!is_array($outer) || !isset($outer['candidates'][0]['content']['parts'][0]['text'])) {
-                $lastErr = new CompilationFailedException("Malformed Gemini ({$model}) response envelope");
-                continue;
-            }
-
-            $rawText = trim((string)$outer['candidates'][0]['content']['parts'][0]['text']);
-            if (str_starts_with($rawText, '```')) {
-                $rawText = preg_replace('/^```(?:json)?\s*|\s*```$/s', '', $rawText) ?? $rawText;
-            }
-
-            $parsed = json_decode($rawText, true);
-            if (!is_array($parsed)) {
-                $lastErr = new CompilationFailedException("Gemini ({$model}) returned non-JSON rule AST");
-                continue;
-            }
-
-            return self::validateAndNormalize($parsed);
         }
 
         throw $lastErr ?? new CompilationFailedException('All Gemini models failed within timeout');
+    }
+
+    /**
+     * Compile multiple rules in parallel via curl_multi inside a single shared timeout budget,
+     * ensuring multi-rule RULES_UPDATE requests stay well under the 8s HTTP timeout.
+     *
+     * @param array<int|string, string> $textsByKey
+     * @return array<int|string, array{ast?: array<string, mixed>, error?: CompilationFailedException}>
+     */
+    public function compileBatch(array $textsByKey, ?string $apiKeyOverride = null): array
+    {
+        if ($textsByKey === []) {
+            return [];
+        }
+        if (count($textsByKey) === 1 || $this->httpTransport !== null) {
+            $out = [];
+            foreach ($textsByKey as $k => $txt) {
+                try {
+                    $out[$k] = ['ast' => $this->compile($txt, $apiKeyOverride)];
+                } catch (CompilationFailedException $e) {
+                    $out[$k] = ['error' => $e];
+                }
+            }
+            return $out;
+        }
+
+        $cfg = Config::load()['compiler'];
+        $apiKey = $apiKeyOverride ?? (string)$cfg['gemini_api_key'];
+        if ($apiKey === '') {
+            $err = new CompilationFailedException('Gemini API key is not configured');
+            $out = [];
+            foreach (array_keys($textsByKey) as $k) {
+                $out[$k] = ['error' => $err];
+            }
+            return $out;
+        }
+
+        $modelList = array_values(array_filter(array_map('trim', explode(',', (string)$cfg['gemini_model']))));
+        if ($modelList === []) {
+            $modelList = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
+        }
+
+        $totalBudgetMs = (int)$cfg['gemini_timeout_ms'];
+        $deadlineMs = (int)floor(microtime(true) * 1000.0) + $totalBudgetMs;
+        $headers = ['Content-Type: application/json', 'x-goog-api-key: ' . $apiKey];
+        $sysPrompt = self::systemPrompt();
+
+        $pending = $textsByKey;
+        $results = [];
+
+        foreach ($modelList as $idx => $model) {
+            if ($pending === []) {
+                break;
+            }
+            $remainingMs = $deadlineMs - (int)floor(microtime(true) * 1000.0);
+            if ($remainingMs < 400) {
+                break;
+            }
+            $attemptTimeoutMs = ($idx < count($modelList) - 1) ? min($remainingMs, 3400) : $remainingMs;
+            $endpoint = sprintf(
+                'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent',
+                rawurlencode($model)
+            );
+
+            $mh = curl_multi_init();
+            $handles = [];
+            foreach ($pending as $k => $ruleText) {
+                $payload = json_encode([
+                    'systemInstruction' => ['parts' => [['text' => $sysPrompt]]],
+                    'contents' => [['role' => 'user', 'parts' => [['text' => "Compile this exact fraud rule into JSON:\n" . $ruleText]]]],
+                    'generationConfig' => ['temperature' => 0, 'responseMimeType' => 'application/json', 'maxOutputTokens' => 2048],
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($payload === false) {
+                    $results[$k] = ['error' => new CompilationFailedException('Payload encode failed')];
+                    unset($pending[$k]);
+                    continue;
+                }
+                $ch = curl_init($endpoint);
+                if ($ch === false) {
+                    $results[$k] = ['error' => new CompilationFailedException('curl_init failed')];
+                    unset($pending[$k]);
+                    continue;
+                }
+                curl_setopt_array($ch, [
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_POST => true,
+                    CURLOPT_POSTFIELDS => $payload,
+                    CURLOPT_HTTPHEADER => $headers,
+                    CURLOPT_CONNECTTIMEOUT_MS => min(2000, $attemptTimeoutMs),
+                    CURLOPT_TIMEOUT_MS => $attemptTimeoutMs,
+                ]);
+                curl_multi_add_handle($mh, $ch);
+                $handles[$k] = $ch;
+            }
+
+            do {
+                $mrc = curl_multi_exec($mh, $running);
+                if ($running > 0) {
+                    curl_multi_select($mh, 0.05);
+                }
+            } while ($running > 0 || $mrc === CURLM_CALL_MULTI_PERFORM);
+
+            foreach ($handles as $k => $ch) {
+                $raw = curl_multi_getcontent($ch);
+                $st = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $err = curl_error($ch);
+                curl_multi_remove_handle($mh, $ch);
+                curl_close($ch);
+
+                if ($raw === false || $st === 0) {
+                    $results[$k] = ['error' => new CompilationFailedException("Gemini ({$model}) request failed: {$err}")];
+                    continue;
+                }
+                try {
+                    $ast = self::parseGeminiHttpResponse(['status' => $st, 'body' => (string)$raw], $model);
+                    $results[$k] = ['ast' => $ast];
+                    unset($pending[$k]);
+                } catch (CompilationFailedException $e) {
+                    $results[$k] = ['error' => $e];
+                }
+            }
+            curl_multi_close($mh);
+        }
+
+        foreach (array_keys($pending) as $k) {
+            if (!isset($results[$k])) {
+                $results[$k] = ['error' => new CompilationFailedException('Gemini batch timed out')];
+            }
+        }
+        return $results;
+    }
+
+    /**
+     * @param array{status: int, body: string} $resp
+     * @return array{when: array<string, mixed>, then: array{decision: string, reason: string, freeze: bool}, stop: bool}
+     * @throws CompilationFailedException
+     */
+    private static function parseGeminiHttpResponse(array $resp, string $model): array
+    {
+        if ($resp['status'] < 200 || $resp['status'] >= 300) {
+            throw new CompilationFailedException("Gemini ({$model}) HTTP error status " . $resp['status']);
+        }
+
+        $outer = json_decode($resp['body'], true);
+        if (!is_array($outer) || !isset($outer['candidates'][0]['content']['parts'][0]['text'])) {
+            throw new CompilationFailedException("Malformed Gemini ({$model}) response envelope");
+        }
+
+        $rawText = trim((string)$outer['candidates'][0]['content']['parts'][0]['text']);
+        if (str_starts_with($rawText, '```')) {
+            $rawText = preg_replace('/^```(?:json)?\s*|\s*```$/s', '', $rawText) ?? $rawText;
+        }
+
+        $parsed = json_decode($rawText, true);
+        if (!is_array($parsed)) {
+            throw new CompilationFailedException("Gemini ({$model}) returned non-JSON rule AST");
+        }
+
+        return self::validateAndNormalize($parsed);
     }
 
     /**

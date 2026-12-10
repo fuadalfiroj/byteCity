@@ -179,26 +179,17 @@ $geminiCases = [
 ];
 
 foreach ($geminiCases as $gc) {
-    usleep(500000); // avoid bursting free-tier RPM limit
+    usleep(1200000); // pace calls gently to respect free-tier RPM
     $t0 = microtime(true);
-    $ast = null;
-    $lastErr = null;
-    for ($try = 0; $try < 2; $try++) {
-        try {
-            $ast = $fb->compile($gc['text']);
-            break;
-        } catch (Throwable $e) {
-            $lastErr = $e;
-            usleep(600000);
-        }
-    }
-    $ms = round((microtime(true) - $t0) * 1000, 1);
-    if ($ast !== null) {
+    try {
+        $ast = $fb->compile($gc['text']);
+        $ms = round((microtime(true) - $t0) * 1000, 1);
         $ok = ($gc['check'])($ast);
-        fuzzAssert($ok, "{$gc['label']} ({$ms} ms)", $ast);
+        fuzzAssert($ok && $ms < 7500, "{$gc['label']} ({$ms} ms)", $ast);
         echo "[GEMINI {$ms}ms] {$gc['label']} => " . ($ok ? 'PASS' : 'MISMATCH') . "\n";
-    } else {
-        fuzzAssert(false, "{$gc['label']} ({$ms} ms) threw: " . ($lastErr?->getMessage() ?? 'unknown'));
+    } catch (Throwable $e) {
+        $ms = round((microtime(true) - $t0) * 1000, 1);
+        fuzzAssert(false, "{$gc['label']} ({$ms} ms) threw: " . $e->getMessage());
     }
 }
 
