@@ -46,9 +46,11 @@ final class SessionSequencer
         $sessionCheck = $pdo->prepare('SELECT next_seq, gap_timeout_ms FROM sessions WHERE session_id = ?');
         $sessionCheck->execute([$sessionId]);
         $fastSess = $sessionCheck->fetch();
+        $sessionCheck = null;
         if (!is_array($fastSess)) {
             throw new ApiErrorException(400, 'UNKNOWN_SESSION');
         }
+        unset($fastSess);
 
         $this->validateAccountsExist($pdo, $sessionId, $meta['type'], $event);
 
@@ -67,19 +69,26 @@ final class SessionSequencer
         $basePollUs = (int)$cfg['poll_interval_us'];
         $deadlineMs = $startMs + (int)$cfg['request_deadline_ms'];
 
-        // Combined single-query autocommit read for polling loop
-        $pollStmt = $pdo->prepare(
+        $pollSql =
             'SELECT s.next_seq, ' .
             '  nxt.status AS next_status, nxt.first_awaited_at_ms, ' .
             '  own.status AS own_status, own.http_status AS own_http_status, own.response_json AS own_response_json ' .
             'FROM sessions s ' .
             'LEFT JOIN session_inbox nxt ON nxt.session_id = s.session_id AND nxt.seq = s.next_seq ' .
             'LEFT JOIN session_inbox own ON own.session_id = s.session_id AND own.seq = ? ' .
-            'WHERE s.session_id = ?'
-        );
+            'WHERE s.session_id = ?';
+        $pollStmt = null;
 
         // Step 2: Lock-free distance-scaled polling loop until our seq is next or an earlier AWAITING slot times out
         while (true) {
+            if ($pdo === null) {
+                $pdo = Connection::get();
+                $pollStmt = null;
+            }
+            if ($pollStmt === null) {
+                $pollStmt = $pdo->prepare($pollSql);
+            }
+
             $nowMs = TimeUtil::nowMs();
             if ($nowMs >= $deadlineMs) {
                 $res = $this->withDeadlockRetry(
@@ -119,15 +128,27 @@ final class SessionSequencer
 
             // Distance-scaled backoff reduces lock & query contention in 30-request rush hours
             $distance = max(1, $seq - $nextSeq);
-            $sleepUs = ($distance <= 2) ? $basePollUs : min(45000, $distance * 4000);
             if ($nextStatus === 'AWAITING' && $firstAwaitedMs !== null) {
                 $remainingMs = ($firstAwaitedMs + $gapTimeoutMs) - TimeUtil::nowMs();
                 if ($remainingMs <= 0) {
-                    $sleepUs = 2000;
-                } elseif ($remainingMs * 1000 < $sleepUs) {
-                    $sleepUs = max(2000, $remainingMs * 1000);
+                    $sleepUs = 3000;
+                } else {
+                    $slotWaitUs = ($distance <= 2) ? 15000 : min(50000, $distance * 5000);
+                    $sleepUs = ($remainingMs * 1000 < $slotWaitUs)
+                        ? max(2000, $remainingMs * 1000)
+                        : $slotWaitUs;
                 }
+            } else {
+                $sleepUs = ($distance <= 1) ? $basePollUs : min(45000, $distance * 4000);
             }
+
+            // Release MySQL connections during longer sleeps so shared-hosting max_user_connections isn't exhausted
+            if ($sleepUs >= 8000) {
+                $pollStmt = null;
+                $pdo = null;
+                Connection::disconnect();
+            }
+
             usleep($sleepUs);
         }
     }

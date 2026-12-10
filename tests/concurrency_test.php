@@ -122,8 +122,8 @@ assertCheck($rushElapsed < 6.0, "30-request shuffled rush hour completed in " . 
 $approvedCount = 0;
 $insufficientCount = 0;
 for ($s = 2; $s <= 31; $s++) {
-    [$rst, $rbody] = $rushRes[$s];
-    assertCheck($rst === 200, "Rush seq {$s} HTTP 200");
+    [$rst, $rbody, $rraw] = $rushRes[$s];
+    assertCheck($rst === 200, "Rush seq {$s} HTTP 200", [$rst, substr((string)$rraw, 0, 200)]);
     if ($s <= 11) {
         $expectedBal = 10000 - (($s - 1) * 1000);
         if (($rbody['decision'] ?? '') === 'APPROVE' && ($rbody['balance_after'] ?? -1) === $expectedBal) {
