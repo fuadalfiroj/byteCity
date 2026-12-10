@@ -36,11 +36,12 @@ final class Request
     }
 
     /**
-     * Compute deterministic SHA-256 hash over canonicalized JSON (key-sorted objects, exact types).
+     * Compute deterministic SHA-256 hash over canonicalized JSON (key-sorted objects, exact types,
+     * excluding top-level envelope received_at which may differ on duplicate deliveries).
      */
     public static function canonicalHash(stdClass $obj): string
     {
-        $normalized = self::normalizeForHash($obj);
+        $normalized = self::normalizeForHash($obj, true);
         $json = json_encode(
             $normalized,
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION
@@ -48,21 +49,24 @@ final class Request
         return hash('sha256', $json === false ? '' : $json);
     }
 
-    private static function normalizeForHash(mixed $value): mixed
+    private static function normalizeForHash(mixed $value, bool $isRoot = false): mixed
     {
         if ($value instanceof stdClass) {
             $props = get_object_vars($value);
+            if ($isRoot) {
+                unset($props['received_at']);
+            }
             ksort($props, SORT_STRING);
             $out = new stdClass();
             foreach ($props as $k => $v) {
-                $out->{$k} = self::normalizeForHash($v);
+                $out->{$k} = self::normalizeForHash($v, false);
             }
             return $out;
         }
         if (is_array($value)) {
             $out = [];
             foreach ($value as $item) {
-                $out[] = self::normalizeForHash($item);
+                $out[] = self::normalizeForHash($item, false);
             }
             return $out;
         }

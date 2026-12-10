@@ -177,10 +177,10 @@ $reorderedSeq2 = [
     'extra_ignored_field' => ['nested' => 123],
     'counterparty' => ['first_seen' => null, 'name' => 'N', 'bank' => 'B', 'account_id' => 'X-1'],
     'geo' => 'Dhaka', 'device_id' => 'D-1', 'rail' => 'NPSB', 'amount' => 500, 'account_id' => 'A-1',
-    'customer' => $cust, 'received_at' => '2026-12-10T22:31:01+06:00', 'ts' => '2026-12-10T22:31:00+06:00',
+    'customer' => $cust, 'received_at' => '2026-12-10T22:45:00+06:00', 'ts' => '2026-12-10T22:31:00+06:00',
     'type' => 'TRANSFER', 'seq' => 2, 'session_id' => $sid
 ];
-$r2Dup = assertStatus('reordered keys duplicate seq=2', 200, req('POST', $decide, json_encode($reorderedSeq2)));
+$r2Dup = assertStatus('reordered keys duplicate seq=2 with different received_at', 200, req('POST', $decide, json_encode($reorderedSeq2)));
 if ($r2Dup === $r2) {
     $passed++;
 } else {
@@ -188,9 +188,22 @@ if ($r2Dup === $r2) {
     echo "[FAIL] reordered duplicate differed\n";
 }
 
+$dupStartDiffRecv = $startPayload;
+$dupStartDiffRecv['received_at'] = '2026-12-10T22:46:00+06:00';
+$r1Dup = assertStatus('SESSION_START duplicate with different received_at', 200, req('POST', $decide, json_encode($dupStartDiffRecv)));
+if (($r1Dup['decision'] ?? '') === 'ACK') {
+    $passed++;
+} else {
+    $failed++;
+    echo "[FAIL] SESSION_START duplicate with different received_at\n";
+}
+
 $mismatchSeq2 = $validSeq2;
 $mismatchSeq2['amount'] = 501;
 assertError('PAYLOAD_MISMATCH on seq=2', 409, 'PAYLOAD_MISMATCH', req('POST', $decide, json_encode($mismatchSeq2)));
+$mismatchTsSeq2 = $validSeq2;
+$mismatchTsSeq2['ts'] = '2026-12-10T22:31:01+06:00';
+assertError('PAYLOAD_MISMATCH on changed ts even when valid received_at', 409, 'PAYLOAD_MISMATCH', req('POST', $decide, json_encode($mismatchTsSeq2)));
 
 // 7. COMPILATION_FAILED (422) on SESSION_START & RULES_UPDATE behavior
 $sid422 = 'S-422-' . bin2hex(random_bytes(4));

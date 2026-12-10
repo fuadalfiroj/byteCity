@@ -55,7 +55,11 @@ final class RuleEvaluator
         }
 
         $matchedRules = [];
-        $matchedReasons = [];
+        $reasonsByDecision = [
+            'APPROVE' => [],
+            'HOLD' => [],
+            'DECLINE' => [],
+        ];
         $finalDecision = null;
         $freeze = false;
 
@@ -77,8 +81,8 @@ final class RuleEvaluator
                 $freeze = true;
             }
 
-            if ($ruleReason !== 'NONE' && !in_array($ruleReason, $matchedReasons, true)) {
-                $matchedReasons[] = $ruleReason;
+            if ($ruleReason !== 'NONE' && !in_array($ruleReason, $reasonsByDecision[$ruleDecision], true)) {
+                $reasonsByDecision[$ruleDecision][] = $ruleReason;
             }
 
             if (!empty($rule['stop'])) {
@@ -91,7 +95,8 @@ final class RuleEvaluator
             $reasonCodes = [(string)$ruleset['default']['reason']];
             $freeze = false;
         } else {
-            $reasonCodes = $matchedReasons !== [] ? $matchedReasons : ['NONE'];
+            $winningReasons = $reasonsByDecision[$finalDecision] ?? [];
+            $reasonCodes = $winningReasons !== [] ? $winningReasons : ['NONE'];
         }
 
         return [

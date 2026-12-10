@@ -323,5 +323,80 @@ assertTrue(
     $b['facts']
 );
 
+// seq 20-23: Several matched rules (DECLINE > HOLD > APPROVE) and reason_codes ONLY from winning decision rules!
+[$st, $b] = post($decide, [
+    'session_id' => $sid, 'seq' => 20, 'type' => 'RULES_UPDATE',
+    'ts' => '2026-12-10T23:13:00+06:00', 'received_at' => '2026-12-10T23:13:00+06:00',
+    'rules' => [
+        'version' => 'R-5',
+        'default' => ['decision' => 'APPROVE', 'reason' => 'NONE'],
+        'rules' => [
+            [
+                'id' => 'R-H1', 'priority' => 1, 'enabled' => true,
+                'text' => 'If the amount is 50 or more, then hold it for the analysts as mule activity, and keep checking the rest.'
+            ],
+            [
+                'id' => 'R-D1', 'priority' => 2, 'enabled' => true,
+                'text' => 'If the amount is 100 or more, then decline it as account takeover, and keep checking the rest.'
+            ],
+            [
+                'id' => 'R-H2', 'priority' => 3, 'enabled' => true,
+                'text' => 'If the amount is 50 or more, then hold it for the analysts as card testing, and keep checking the rest.'
+            ],
+            [
+                'id' => 'R-D2', 'priority' => 4, 'enabled' => true,
+                'text' => 'If the amount is 100 or more, then decline it as dormant reactivation, and don\'t check any further rules.'
+            ],
+        ],
+    ],
+]);
+assertTrue($st === 200, 'RULES_UPDATE R-5', $b);
+
+[$st, $b] = post($decide, [
+    'session_id' => $sid, 'seq' => 21, 'type' => 'BILL_PAY',
+    'ts' => '2026-12-10T23:14:00+06:00', 'received_at' => '2026-12-10T23:14:00+06:00',
+    'customer' => $c1, 'account_id' => 'A-1', 'amount' => 100, 'biller_category' => 'GAS',
+]);
+assertTrue(
+    $st === 200 && $b['decision'] === 'DECLINE'
+    && $b['matched_rules'] === ['R-H1', 'R-D1', 'R-H2', 'R-D2']
+    && $b['reason_codes'] === ['ACCOUNT_TAKEOVER', 'DORMANT_REACTIVATION'],
+    'Multi-match winning decision DECLINE filters reason_codes to DECLINE rules only',
+    $b
+);
+
+[$st, $b] = post($decide, [
+    'session_id' => $sid, 'seq' => 22, 'type' => 'RULES_UPDATE',
+    'ts' => '2026-12-10T23:15:00+06:00', 'received_at' => '2026-12-10T23:15:00+06:00',
+    'rules' => [
+        'version' => 'R-6',
+        'default' => ['decision' => 'APPROVE', 'reason' => 'NONE'],
+        'rules' => [
+            [
+                'id' => 'R-H-ONLY', 'priority' => 1, 'enabled' => true,
+                'text' => 'If the amount is 50 or more, then hold it for the analysts as mule activity, and keep checking the rest.'
+            ],
+            [
+                'id' => 'R-D-NONE', 'priority' => 2, 'enabled' => true,
+                'text' => 'If the amount is 100 or more, then decline it with no fraud reason, and keep checking the rest.'
+            ],
+        ],
+    ],
+]);
+assertTrue($st === 200, 'RULES_UPDATE R-6', $b);
+
+[$st, $b] = post($decide, [
+    'session_id' => $sid, 'seq' => 23, 'type' => 'BILL_PAY',
+    'ts' => '2026-12-10T23:16:00+06:00', 'received_at' => '2026-12-10T23:16:00+06:00',
+    'customer' => $c1, 'account_id' => 'A-1', 'amount' => 100, 'biller_category' => 'GAS',
+]);
+assertTrue(
+    $st === 200 && $b['decision'] === 'DECLINE'
+    && $b['matched_rules'] === ['R-H-ONLY', 'R-D-NONE']
+    && $b['reason_codes'] === ['NONE'],
+    'Winning DECLINE with NONE reason does NOT fall back to HOLD rule reason MULE_ACTIVITY',
+    $b
+);
+
 echo "Mechanics tests: {$passed} passed, {$failed} failed.\n";
 exit($failed > 0 ? 1 : 0);
